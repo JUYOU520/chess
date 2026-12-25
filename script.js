@@ -6,8 +6,8 @@ let gameOver = false;
 let moveHistory = [];
 let aiThinking = false;
 let capturePaused = false;
+let captureTimer = null;
 let aiTimer = null;
-let aiRecentPieces = [];
 let gameMode = "ai";
 let humanColor = "red";
 let difficultyKey = "amateur9";
@@ -61,58 +61,6 @@ function ensureMusicPlayer() {
     });
   }
   return musicPlayer;
-}
-
-const learnedBookKey = "chessLearnedBook";
-
-function loadLearnedBook() {
-  try {
-    const value = JSON.parse(localStorage.getItem(learnedBookKey) || "{}");
-    return value && typeof value === "object" ? value : {};
-  } catch (error) {
-    return {};
-  }
-}
-
-let learnedBook = loadLearnedBook();
-
-function learnCurrentGame(result) {
-  if (gameMode !== "ai" || moveHistory.length < 2) return;
-
-  const aiWinner = result && result.indexOf((humanColor === "red" ? "黑方" : "红方")) === 0;
-  const notes = moveHistory.map(function (record) {
-    return record.notation || "";
-  });
-
-  for (let i = 0; i < notes.length - 1; i++) {
-    if (moveHistory[i].mover !== (humanColor === "red" ? "black" : "red")) continue;
-    const prefix = notes.slice(0, i).join("|");
-    const move = notes[i];
-    if (!move) continue;
-    if (!learnedBook[prefix]) learnedBook[prefix] = {};
-    learnedBook[prefix][move] = (learnedBook[prefix][move] || 0) + (aiWinner ? 2 : -1);
-  }
-
-  try {
-    localStorage.setItem(learnedBookKey, JSON.stringify(learnedBook));
-  } catch (error) {
-  }
-}
-
-function getLearnedMove(prefix, moves) {
-  const options = learnedBook[prefix];
-  if (!options) return null;
-  let best = null;
-  let bestScore = -Infinity;
-  for (let i = 0; i < moves.length; i++) {
-    const notation = getMoveNotation(moves[i].piece, moves[i].toX, moves[i].toY);
-    const score = options[notation];
-    if (typeof score === "number" && score > bestScore) {
-      bestScore = score;
-      best = moves[i];
-    }
-  }
-  return best;
 }
 
 function colorOf(piece) {
@@ -209,6 +157,7 @@ function showMoveDots(piece, routeType) {
 
 function handlePieceClick(piece) {
   if (gameOver || aiThinking || capturePaused) return;
+  stopHintSearch();
 
   if (selected === piece) {
     clearSelection();
@@ -553,7 +502,8 @@ function tryMove(piece, toX, toY, byAI, capturePrepared) {
     capturePaused = true;
     piece.classList.add("capture-mover");
     target.classList.add("capture-target");
-    setTimeout(function () {
+    captureTimer = setTimeout(function () {
+      captureTimer = null;
       piece.classList.remove("capture-mover");
       target.classList.remove("capture-target");
       capturePaused = false;
@@ -562,6 +512,8 @@ function tryMove(piece, toX, toY, byAI, capturePrepared) {
     return;
   }
 
+  stopHintSearch();
+  const positionKey = XiangqiEngine.positionKey(readEngineBoard(), mover === "red" ? 1 : -1);
   if (target) target.remove();
 
   piece.dataset.x = toX;
@@ -571,6 +523,7 @@ function tryMove(piece, toX, toY, byAI, capturePrepared) {
 
   moveHistory.push({
     piece: piece,
+    positionKey: positionKey,
     target: target,
     fromX: fromX,
     fromY: fromY,
@@ -578,10 +531,6 @@ function tryMove(piece, toX, toY, byAI, capturePrepared) {
     notation: notation,
     byAI: Boolean(byAI)
   });
-  if (byAI) {
-    aiRecentPieces.push(piece);
-    if (aiRecentPieces.length > 6) aiRecentPieces.shift();
-  }
   renderMoveList();
   setUndoDisabled(false);
 
@@ -618,70 +567,14 @@ function tryMove(piece, toX, toY, byAI, capturePrepared) {
   }
 }
 
-const pieceValues = {
-  "帅": 100000,
-  "将": 100000,
-  "车": 900,
-  "炮": 450,
-  "马": 400,
-  "相": 200,
-  "象": 200,
-  "仕": 200,
-  "士": 200,
-  "兵": 100,
-  "卒": 100
-};
-
 const difficultyLevels = {
-  amateur1: {
-    name: "业余1段",
-    description: "只保证走法合法，大部分时候随机走棋。",
-    randomChance: 0.85,
-    depth: 1,
-    useBook: false
-  },
-  amateur3: {
-    name: "业余3段",
-    description: "会优先吃价值高的子，但还不会保护自己。",
-    randomChance: 0.3,
-    depth: 1,
-    useBook: false
-  },
-  amateur5: {
-    name: "业余5段",
-    description: "会避免刚走出的棋子被立刻吃掉，寻找将军和将死，并按开局棋谱出子。",
-    randomChance: 0.08,
-    depth: 1,
-    useBook: true
-  },
-  amateur7: {
-    name: "业余7段",
-    description: "会计算对手下一步最强的吃子，尽量不送子，并按开局棋谱出子。",
-    randomChance: 0,
-    depth: 1,
-    useBook: true
-  },
-  amateur9: {
-    name: "业余9段",
-    description: "会预判对手最佳回应，使用开局棋谱，并主动寻找将军机会。",
-    randomChance: 0,
-    depth: 2,
-    useBook: true
-  },
-  master: {
-    name: "特级大师",
-    description: "深度搜索、局面评估与回吃检查，难度接近中高段位。",
-    randomChance: 0,
-    depth: 4,
-    useBook: true
-  },
-  grandmaster: {
-    name: "超级大师",
-    description: "更深的局面搜索与战术取舍，适合棋力较强的玩家。",
-    randomChance: 0,
-    depth: 5,
-    useBook: true
-  }
+  amateur1: { description: "入门练习，部分走法随机选择。", useBook: false },
+  amateur3: { description: "浅层搜索，偶尔随机走棋。", useBook: false },
+  amateur5: { description: "搜索攻防变化，并检查吃子后的回应。", useBook: true },
+  amateur7: { description: "更长时间搜索，考虑战术与局面。", useBook: true },
+  amateur9: { description: "使用深入搜索、战术分析和局面评估。", useBook: true },
+  master: { description: "延长搜索时间，分析更深的变化。", useBook: true },
+  grandmaster: { description: "使用最长搜索时间，适合挑战更复杂的局面。", useBook: true }
 };
 
 const openingBookLines = [
@@ -709,722 +602,26 @@ for (let i = 0; i < openingBookLines.length; i++) {
   }
 }
 
-function pieceValue(piece) {
-  return pieceValues[piece.textContent] || 0;
-}
-
-function getAllLegalMoves(color) {
-  const moves = [];
-  const pieces = document.querySelectorAll(".piece");
-  for (let i = 0; i < pieces.length; i++) {
-    const piece = pieces[i];
-    if (colorOf(piece) !== color) continue;
-    for (let x = 0; x < 9; x++) {
-      for (let y = 0; y < 10; y++) {
-        if (isMoveLegal(piece, x, y)) {
-          moves.push({ piece: piece, toX: x, toY: y });
-        }
-      }
-    }
-  }
-  return moves;
-}
-
-function getBookMove(color, moves) {
-  const config = difficultyLevels[difficultyKey] || difficultyLevels.amateur9;
-  if (!config.useBook || color !== "black") return null;
-  if (moveHistory.length === 0 || moveHistory.length % 2 === 0) return null;
-
-  const key = moveHistory.map(function (record) {
-    return record.notation;
-  }).join("|");
-  const options = openingBook[key];
-  if (!options || options.length === 0) return null;
-
-  const notation = options[Math.floor(Math.random() * options.length)];
-  for (let i = 0; i < moves.length; i++) {
-    const move = moves[i];
-    if (getMoveNotation(move.piece, move.toX, move.toY) === notation) {
-      return move;
-    }
-  }
-  return null;
-}
-
-function applySearchMove(piece, toX, toY) {
-  const fromX = Number(piece.dataset.x);
-  const fromY = Number(piece.dataset.y);
-  const target = findPieceAt(toX, toY);
-  if (target) target.remove();
-  piece.dataset.x = toX;
-  piece.dataset.y = toY;
-  return { piece: piece, target: target, fromX: fromX, fromY: fromY };
-}
-
-function undoSearchMove(move) {
-  move.piece.dataset.x = move.fromX;
-  move.piece.dataset.y = move.fromY;
-  if (move.target) {
-    grid.appendChild(move.target);
-  }
-}
-
 function humanMoveAllowsImmediateCheckmate(piece, toX, toY) {
   if (!isMoveLegal(piece, toX, toY)) return false;
-
-  const undoneMove = applySearchMove(piece, toX, toY);
-  const aiColor = humanColor === "red" ? "black" : "red";
-  const aiMoves = getAllLegalMoves(aiColor);
-  let checkmate = false;
-
-  for (let i = 0; i < aiMoves.length; i++) {
-    const aiMove = aiMoves[i];
-    const undoneAiMove = applySearchMove(aiMove.piece, aiMove.toX, aiMove.toY);
-    if (isInCheck(humanColor) && !hasAnyLegalMove(humanColor)) {
-      checkmate = true;
-    }
-    undoSearchMove(undoneAiMove);
-    if (checkmate) break;
+  const board = readEngineBoard();
+  const from = Number(piece.dataset.y) * 9 + Number(piece.dataset.x);
+  const to = toY * 9 + toX;
+  board[to] = board[from]; board[from] = 0;
+  const humanSide = humanColor === "red" ? 1 : -1;
+  for (const code of XiangqiEngine.legalMoves(board, -humanSide)) {
+    const replyFrom = code >> 7, replyTo = code & 127, captured = board[replyTo];
+    board[replyTo] = board[replyFrom]; board[replyFrom] = 0;
+    const mate = XiangqiEngine.inCheck(board, humanSide) &&
+      !XiangqiEngine.legalMoves(board, humanSide, false, true).length;
+    board[replyFrom] = board[replyTo]; board[replyTo] = captured;
+    if (mate) return true;
   }
-
-  undoSearchMove(undoneMove);
-  return checkmate;
-}
-
-/* ============================================================
-   本地 Alpha-Beta 搜索
-   ============================================================ */
-
-const AI_SEARCH_DEPTH = {
-  amateur1: 1,
-  amateur3: 2,
-  amateur5: 2,
-  amateur7: 3,
-  amateur9: 4,
-  master: 5,
-  grandmaster: 6
-};
-
-const AI_TIME_LIMIT_MS = {
-  amateur1: 700,
-  amateur3: 900,
-  amateur5: 1200,
-  amateur7: 1800,
-  amateur9: 2600,
-  master: 3800,
-  grandmaster: 5200
-};
-const AI_MATE_SCORE = 1000000;
-
-let aiDeadline = 0;
-let aiNodes = 0;
-let aiTimedOut = false;
-
-function aiReadBoard() {
-  const board = [];
-  for (let y = 0; y < 10; y++) {
-    board.push(Array(9).fill(null));
-  }
-
-  const pieces = document.querySelectorAll(".piece");
-  for (let i = 0; i < pieces.length; i++) {
-    const piece = pieces[i];
-    board[Number(piece.dataset.y)][Number(piece.dataset.x)] = {
-      type: piece.textContent,
-      color: colorOf(piece)
-    };
-  }
-
-  return board;
-}
-
-function aiInside(x, y) {
-  return x >= 0 && x <= 8 && y >= 0 && y <= 9;
-}
-
-function aiPushMove(moves, board, x, y, tx, ty, piece) {
-  if (!aiInside(tx, ty)) return;
-
-  const target = board[ty][tx];
-  if (target && target.color === piece.color) return;
-
-  moves.push({
-    fromX: x,
-    fromY: y,
-    toX: tx,
-    toY: ty,
-    piece: piece,
-    captured: target
-  });
-}
-
-function aiGeneratePseudoMoves(board, color) {
-  const moves = [];
-  const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0]];
-  const horseMoves = [
-    [1, -2, 0, -1],
-    [-1, -2, 0, -1],
-    [1, 2, 0, 1],
-    [-1, 2, 0, 1],
-    [2, -1, 1, 0],
-    [2, 1, 1, 0],
-    [-2, -1, -1, 0],
-    [-2, 1, -1, 0]
-  ];
-  const elephantMoves = [[2, 2], [2, -2], [-2, 2], [-2, -2]];
-  const advisorMoves = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
-
-  for (let y = 0; y < 10; y++) {
-    for (let x = 0; x < 9; x++) {
-      const piece = board[y][x];
-      if (!piece || piece.color !== color) continue;
-
-      const type = piece.type;
-
-      if (type === "车") {
-        for (let d = 0; d < 4; d++) {
-          let tx = x + dirs[d][0];
-          let ty = y + dirs[d][1];
-
-          while (aiInside(tx, ty)) {
-            const target = board[ty][tx];
-
-            if (!target) {
-              aiPushMove(moves, board, x, y, tx, ty, piece);
-            } else {
-              if (target.color !== color) {
-                aiPushMove(moves, board, x, y, tx, ty, piece);
-              }
-              break;
-            }
-
-            tx += dirs[d][0];
-            ty += dirs[d][1];
-          }
-        }
-      } else if (type === "炮") {
-        for (let d = 0; d < 4; d++) {
-          let tx = x + dirs[d][0];
-          let ty = y + dirs[d][1];
-          let jumped = false;
-
-          while (aiInside(tx, ty)) {
-            const target = board[ty][tx];
-
-            if (!target) {
-              if (!jumped) {
-                aiPushMove(moves, board, x, y, tx, ty, piece);
-              }
-            } else if (!jumped) {
-              jumped = true;
-            } else {
-              if (target.color !== color) {
-                aiPushMove(moves, board, x, y, tx, ty, piece);
-              }
-              break;
-            }
-
-            tx += dirs[d][0];
-            ty += dirs[d][1];
-          }
-        }
-      } else if (type === "马") {
-        for (let i = 0; i < horseMoves.length; i++) {
-          const dx = horseMoves[i][0];
-          const dy = horseMoves[i][1];
-          const legX = horseMoves[i][2];
-          const legY = horseMoves[i][3];
-          const tx = x + dx;
-          const ty = y + dy;
-
-          if (!aiInside(tx, ty)) continue;
-          if (board[y + legY][x + legX]) continue;
-
-          aiPushMove(moves, board, x, y, tx, ty, piece);
-        }
-      } else if (type === "相" || type === "象") {
-        for (let i = 0; i < elephantMoves.length; i++) {
-          const dx = elephantMoves[i][0];
-          const dy = elephantMoves[i][1];
-          const tx = x + dx;
-          const ty = y + dy;
-
-          if (!aiInside(tx, ty)) continue;
-          if (color === "red" && ty < 5) continue;
-          if (color === "black" && ty > 4) continue;
-          if (board[y + dy / 2][x + dx / 2]) continue;
-
-          aiPushMove(moves, board, x, y, tx, ty, piece);
-        }
-      } else if (type === "仕" || type === "士") {
-        for (let i = 0; i < advisorMoves.length; i++) {
-          const tx = x + advisorMoves[i][0];
-          const ty = y + advisorMoves[i][1];
-
-          if (!aiInside(tx, ty)) continue;
-          if (tx < 3 || tx > 5) continue;
-          if (color === "red" && (ty < 7 || ty > 9)) continue;
-          if (color === "black" && (ty < 0 || ty > 2)) continue;
-
-          aiPushMove(moves, board, x, y, tx, ty, piece);
-        }
-      } else if (type === "帅" || type === "将") {
-        for (let d = 0; d < 4; d++) {
-          const tx = x + dirs[d][0];
-          const ty = y + dirs[d][1];
-
-          if (!aiInside(tx, ty)) continue;
-          if (tx < 3 || tx > 5) continue;
-          if (color === "red" && (ty < 7 || ty > 9)) continue;
-          if (color === "black" && (ty < 0 || ty > 2)) continue;
-
-          aiPushMove(moves, board, x, y, tx, ty, piece);
-        }
-      } else if (type === "兵" || type === "卒") {
-        const forward = color === "red" ? -1 : 1;
-        aiPushMove(moves, board, x, y, x, y + forward, piece);
-
-        const crossed = color === "red" ? y <= 4 : y >= 5;
-        if (crossed) {
-          aiPushMove(moves, board, x, y, x - 1, y, piece);
-          aiPushMove(moves, board, x, y, x + 1, y, piece);
-        }
-      }
-    }
-  }
-
-  return moves;
-}
-
-function aiFindGeneral(board, color) {
-  const generalType = color === "red" ? "帅" : "将";
-
-  for (let y = 0; y < 10; y++) {
-    for (let x = 0; x < 9; x++) {
-      const piece = board[y][x];
-      if (piece && piece.color === color && piece.type === generalType) {
-        return { x: x, y: y };
-      }
-    }
-  }
-
-  return null;
-}
-
-function aiCountPiecesBetween(board, x, y1, y2) {
-  if (y1 === y2) return 0;
-
-  let count = 0;
-  const step = y2 > y1 ? 1 : -1;
-
-  for (let y = y1 + step; y !== y2; y += step) {
-    if (board[y][x]) count++;
-  }
-
-  return count;
-}
-
-function aiIsInCheck(board, color) {
-  const general = aiFindGeneral(board, color);
-  if (!general) return true;
-
-  const gx = general.x;
-  const gy = general.y;
-  const enemyColor = color === "red" ? "black" : "red";
-  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-
-  /* 车、炮：沿四个方向检查第一个和第二个棋子 */
-  for (let d = 0; d < 4; d++) {
-    let x = gx + dirs[d][0];
-    let y = gy + dirs[d][1];
-    let screen = 0;
-
-    while (aiInside(x, y)) {
-      const piece = board[y][x];
-
-      if (piece) {
-        if (screen === 0) {
-          if (piece.color === enemyColor && piece.type === "车") {
-            return true;
-          }
-          screen = 1;
-        } else {
-          if (piece.color === enemyColor && piece.type === "炮") {
-            return true;
-          }
-          break;
-        }
-      }
-
-      x += dirs[d][0];
-      y += dirs[d][1];
-    }
-  }
-
-  /* 马、兵/卒 */
-  for (let y = 0; y < 10; y++) {
-    for (let x = 0; x < 9; x++) {
-      const piece = board[y][x];
-      if (!piece || piece.color !== enemyColor) continue;
-
-      if (piece.type === "马") {
-        const dx = gx - x;
-        const dy = gy - y;
-        const absX = Math.abs(dx);
-        const absY = Math.abs(dy);
-
-        if (absX === 2 && absY === 1) {
-          if (!board[y][x + Math.sign(dx)]) return true;
-        } else if (absX === 1 && absY === 2) {
-          if (!board[y + Math.sign(dy)][x]) return true;
-        }
-      } else if (piece.type === "兵" || piece.type === "卒") {
-        const forward = piece.color === "red" ? -1 : 1;
-
-        if (x === gx && y + forward === gy) return true;
-
-        const crossed = piece.color === "red" ? y <= 4 : y >= 5;
-        if (crossed && Math.abs(x - gx) === 1 && y === gy) return true;
-      }
-    }
-  }
-
-  /* 将帅照面 */
-  const enemyGeneral = aiFindGeneral(board, enemyColor);
-  if (enemyGeneral && enemyGeneral.x === gx) {
-    if (aiCountPiecesBetween(board, gx, gy, enemyGeneral.y) === 0) {
-      return true;
-    }
-  }
-
   return false;
-}
-
-function aiGenerateLegalMoves(board, color) {
-  const pseudoMoves = aiGeneratePseudoMoves(board, color);
-  const legalMoves = [];
-
-  for (let i = 0; i < pseudoMoves.length; i++) {
-    const move = pseudoMoves[i];
-    const moving = move.piece;
-    const captured = move.captured;
-
-    board[move.toY][move.toX] = moving;
-    board[move.fromY][move.fromX] = null;
-
-    if (!aiIsInCheck(board, color)) {
-      legalMoves.push(move);
-    }
-
-    board[move.fromY][move.fromX] = moving;
-    board[move.toY][move.toX] = captured;
-  }
-
-  return legalMoves;
-}
-
-function aiOrderMoves(moves) {
-  moves.sort(function (a, b) {
-    const aScore = a.captured
-      ? (pieceValues[a.captured.type] || 0) * 10 - (pieceValues[a.piece.type] || 0)
-      : 0;
-    const bScore = b.captured
-      ? (pieceValues[b.captured.type] || 0) * 10 - (pieceValues[b.piece.type] || 0)
-      : 0;
-
-    return bScore - aScore;
-  });
-}
-
-function aiEvaluate(board, color) {
-  let score = 0;
-
-  for (let y = 0; y < 10; y++) {
-    for (let x = 0; x < 9; x++) {
-      const piece = board[y][x];
-      if (!piece) continue;
-
-      let value = pieceValues[piece.type] || 0;
-
-      if (piece.type === "兵" || piece.type === "卒") {
-        value += piece.color === "red"
-          ? Math.max(0, 6 - y) * 8
-          : Math.max(0, y - 3) * 8;
-      } else if (piece.type === "马" || piece.type === "炮" || piece.type === "车") {
-        value += (4 - Math.abs(x - 4)) * 4;
-        value += Math.max(0, 4 - Math.abs(y - 4.5)) * 2;
-      }
-
-      score += piece.color === color ? value : -value;
-    }
-  }
-
-  if (aiIsInCheck(board, color)) {
-    score -= 35;
-  }
-
-  return score;
-}
-
-function aiCheckTimeout() {
-  aiNodes++;
-
-  if ((aiNodes & 255) === 0 && Date.now() >= aiDeadline) {
-    aiTimedOut = true;
-  }
-}
-
-function aiAlphaBeta(board, depth, alpha, beta, color, ply) {
-  if (aiTimedOut) return 0;
-
-  aiCheckTimeout();
-  if (aiTimedOut) return 0;
-
-  if (depth === 0) {
-    return aiEvaluate(board, color);
-  }
-
-  const moves = aiGenerateLegalMoves(board, color);
-
-  if (moves.length === 0) {
-    return -AI_MATE_SCORE + ply;
-  }
-
-  aiOrderMoves(moves);
-
-  const enemyColor = color === "red" ? "black" : "red";
-  const enemyGeneralType = color === "red" ? "将" : "帅";
-  let best = -Infinity;
-
-  for (let i = 0; i < moves.length; i++) {
-    if (aiTimedOut) break;
-
-    const move = moves[i];
-    const captured = move.captured;
-
-    if (captured && captured.type === enemyGeneralType) {
-      return AI_MATE_SCORE - ply - 1;
-    }
-
-    const moving = move.piece;
-    board[move.toY][move.toX] = moving;
-    board[move.fromY][move.fromX] = null;
-
-    const score = -aiAlphaBeta(
-      board,
-      depth - 1,
-      -beta,
-      -alpha,
-      enemyColor,
-      ply + 1
-    );
-
-    board[move.fromY][move.fromX] = moving;
-    board[move.toY][move.toX] = captured;
-
-    if (aiTimedOut) break;
-
-    if (score > best) best = score;
-    if (best > alpha) alpha = best;
-    if (alpha >= beta) break;
-  }
-
-  return best;
-}
-
-function aiSearchRoot(board, color, depth) {
-  const moves = aiGenerateLegalMoves(board, color);
-  if (moves.length === 0) return null;
-
-  aiOrderMoves(moves);
-
-  const enemyColor = color === "red" ? "black" : "red";
-  const enemyGeneralType = color === "red" ? "将" : "帅";
-  let bestMove = null;
-  let bestScore = -Infinity;
-  let alpha = -Infinity;
-
-  for (let i = 0; i < moves.length; i++) {
-    if (aiTimedOut || Date.now() >= aiDeadline) {
-      aiTimedOut = true;
-      break;
-    }
-
-    const move = moves[i];
-    const captured = move.captured;
-    let score;
-
-    if (captured && captured.type === enemyGeneralType) {
-      score = AI_MATE_SCORE;
-    } else {
-      const moving = move.piece;
-      board[move.toY][move.toX] = moving;
-      board[move.fromY][move.fromX] = null;
-
-      score = -aiAlphaBeta(board, depth - 1, -Infinity, -alpha, enemyColor, 1);
-
-      board[move.fromY][move.fromX] = moving;
-      board[move.toY][move.toX] = captured;
-    }
-
-    if (aiTimedOut) break;
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestMove = move;
-    }
-
-    if (bestScore > alpha) alpha = bestScore;
-  }
-
-  return bestMove;
-}
-
-function aiSearchBestMove(board, color, maxDepth) {
-  aiDeadline = Date.now() + (AI_TIME_LIMIT_MS[difficultyKey] || 1500);
-
-  let bestMove = null;
-
-  for (let depth = 1; depth <= maxDepth; depth++) {
-    aiNodes = 0;
-    aiTimedOut = false;
-
-    const move = aiSearchRoot(board, color, depth);
-
-    if (!aiTimedOut && move) {
-      bestMove = move;
-    }
-
-    if (aiTimedOut) break;
-    if (Date.now() >= aiDeadline) break;
-  }
-
-  return bestMove;
-}
-
-function chooseAIMove(color) {
-  const config = difficultyLevels[difficultyKey] || difficultyLevels.amateur9;
-  const domMoves = getAllLegalMoves(color);
-
-  if (domMoves.length === 0) return null;
-
-  const learnedPrefix = moveHistory.map(function (record) {
-    return record.notation || "";
-  }).join("|");
-  const learnedMove = getLearnedMove(learnedPrefix, domMoves);
-  if (learnedMove) return learnedMove;
-
-  const nonRepeatingMoves = domMoves.filter(function (move) {
-    return aiRecentPieces.slice(-3).indexOf(move.piece) === -1;
-  });
-  const candidateMoves = nonRepeatingMoves.length > 0 ? nonRepeatingMoves : domMoves;
-
-  if (config.useBook) {
-    const bookMove = getBookMove(color, domMoves);
-    if (bookMove && aiRecentPieces.slice(-3).indexOf(bookMove.piece) === -1) return bookMove;
-  }
-
-  if (Math.random() < config.randomChance) {
-    return candidateMoves[Math.floor(Math.random() * candidateMoves.length)];
-  }
-
-  const captures = candidateMoves.filter(function (move) {
-    return Boolean(findPieceAt(move.toX, move.toY));
-  }).sort(function (a, b) {
-    const aGain = pieceValue(findPieceAt(a.toX, a.toY)) - pieceValue(a.piece);
-    const bGain = pieceValue(findPieceAt(b.toX, b.toY)) - pieceValue(b.piece);
-    return bGain - aGain;
-  });
-  if (captures.length > 0) {
-    const bestCapture = captures[0];
-    const gain = pieceValue(findPieceAt(bestCapture.toX, bestCapture.toY)) - pieceValue(bestCapture.piece);
-    if (gain >= -200) return bestCapture;
-  }
-
-  try {
-    const board = aiReadBoard();
-    const depth = AI_SEARCH_DEPTH[difficultyKey] || 2;
-    const best = aiSearchBestMove(board, color, depth);
-
-    if (best) {
-      const piece = findPieceAt(best.fromX, best.fromY);
-
-      if (
-        piece &&
-        colorOf(piece) === color &&
-        isMoveLegal(piece, best.toX, best.toY)
-      ) {
-        const selected = {
-          piece: piece,
-          toX: best.toX,
-          toY: best.toY
-        };
-        if (aiRecentPieces.slice(-3).indexOf(piece) === -1) return selected;
-      }
-    }
-  } catch (error) {
-    console.error("AI search failed:", error);
-  }
-
-  return candidateMoves[0];
-}
-
-function cancelAIMove() {
-  if (aiTimer !== null) {
-    clearTimeout(aiTimer);
-    aiTimer = null;
-  }
-  aiThinking = false;
-  clearSelection();
-}
-
-function scheduleAIMove() {
-  if (gameMode !== "ai" || gameOver || turn === humanColor) return;
-  const aiColor = turn;
-  const aiSideName = aiColor === "red" ? "红方" : "黑方";
-
-  cancelAIMove();
-  aiThinking = true;
-  document.getElementById("turn").textContent = aiSideName + "（电脑）思考中...";
-  const difficultyDelay = {
-    amateur1: 1200,
-    amateur3: 1400,
-    amateur5: 1600,
-    amateur7: 1900,
-    amateur9: 2200,
-    master: 2600,
-    grandmaster: 3000
-  };
-  const delay = difficultyDelay[difficultyKey] || 1200;
-  aiTimer = setTimeout(function () {
-    aiTimer = null;
-
-    if (gameOver || gameMode !== "ai" || turn !== aiColor) return;
-
-    const move = chooseAIMove(aiColor);
-    if (!move) {
-      finishGame((humanColor === "red" ? "红方胜（困毙）" : "黑方胜（困毙）"));
-      return;
-    }
-
-    clearSelection();
-    selected = move.piece;
-    move.piece.classList.add("selected", "ai-selected");
-    showMoveDots(move.piece, "ai");
-    document.getElementById("turn").textContent = aiSideName + "（电脑）准备落子...";
-
-    aiTimer = setTimeout(function () {
-      aiTimer = null;
-      aiThinking = false;
-      if (gameOver || gameMode !== "ai" || turn !== aiColor) return;
-      tryMove(move.piece, move.toX, move.toY, true);
-    }, 850);
-  }, delay);
 }
 
 function finishGame(message) {
   gameOver = true;
-  learnCurrentGame(message);
   document.getElementById("turn").textContent = message;
   pauseClock();
   cancelAIMove();
@@ -1864,7 +1061,6 @@ function resetGame() {
   }
 
   moveHistory = [];
-  aiRecentPieces = [];
   turn = "red";
   gameOver = false;
 
@@ -1884,35 +1080,28 @@ let hintTimer = null;
 
 function showHint() {
   if (gameOver || aiThinking || gameMode !== "ai" || turn !== humanColor) return;
-
-  if (hintTimer !== null) {
-    clearTimeout(hintTimer);
-    hintTimer = null;
-  }
-
+  stopHintSearch();
   clearSelection();
-  const move = chooseAIMove(humanColor);
-  if (!move) return;
-
-  selected = move.piece;
-  move.piece.classList.add("selected");
-  showMoveDots(move.piece);
-
-  const target = document.createElement("div");
-  target.className = "hint-target";
-  target.style.left = (move.toX * 60) + "px";
-  target.style.top = (move.toY * 60) + "px";
-  grid.appendChild(target);
-
-  document.getElementById("turn").textContent = "提示：已标出推荐棋子和落点";
-  hintTimer = setTimeout(function () {
-    hintTimer = null;
-    grid.querySelectorAll(".hint-target").forEach(function (element) {
-      element.remove();
-    });
-    clearSelection();
-    updateTurnText();
-  }, 2200);
+  document.getElementById("turn").textContent = "正在分析提示...";
+  cancelHintSearch = startEngineSearch(humanColor, function (move) {
+    cancelHintSearch = null;
+    if (gameOver || aiThinking || gameMode !== "ai" || turn !== humanColor) return;
+    if (!move) { updateTurnText(); return; }
+    selected = move.piece;
+    move.piece.classList.add("selected");
+    showMoveDots(move.piece);
+    const target = document.createElement("div");
+    target.className = "hint-target";
+    target.style.left = (move.toX * 60) + "px";
+    target.style.top = (move.toY * 60) + "px";
+    grid.appendChild(target);
+    document.getElementById("turn").textContent = "提示：已标出推荐棋子和落点";
+    hintTimer = setTimeout(function () {
+      stopHintSearch();
+      clearSelection();
+      updateTurnText();
+    }, 2200);
+  }, true);
 }
 
 function undoOneMove() {
@@ -1939,13 +1128,12 @@ function undoMove() {
   cancelAIMove();
   hideAnnouncement();
   stopSpeech();
-  aiRecentPieces = [];
 
   const lastMove = moveHistory[moveHistory.length - 1];
   const undoPair = lastMove.byAI === true;
   undoOneMove();
 
-  if (undoPair && moveHistory.length > 0 && moveHistory[moveHistory.length - 1].mover === "red") {
+  if (undoPair && moveHistory.length > 0 && moveHistory[moveHistory.length - 1].mover === humanColor) {
     undoOneMove();
   }
 
@@ -1959,6 +1147,7 @@ function undoMove() {
   }
 
   updateTurnText();
+  if (gameMode === "ai" && turn !== humanColor) scheduleAIMove();
 }
 
 grid.addEventListener("click", function (event) {
