@@ -14,7 +14,7 @@
         <span class="clock-label">红方</span>
         <span class="clock-time">10:00</span>
       </div>
-      <h'ydiv class="clock" id="blackClock">
+      <div class="clock" id="blackClock">
         <span class="clock-label">黑方</span>
         <span class="clock-time">10:00</span>
       </div>
@@ -37,6 +37,7 @@
           <option value="amateur7">业余7段</option>
           <option value="amateur9" selected>业余9段</option>
           <option value="master">特级大师</option>
+          <option value="grandmaster">超级大师</option>
         </select>
       </label>
       <label>
@@ -54,23 +55,7 @@
         <select id="skin">
           <option value="wood" selected>经典木纹</option>
           <option value="paper">宣纸水墨</option>
-        </select>
-      </label>
-      <label>
-        <span>音效/语音</span>
-        <select id="sound" title="木韵=棋子敲击；古琴=拨弦余音；电子=短促提示；静音=关闭音效和语音。切换时会试听">
-          <option value="wood" selected>木韵</option>
-          <option value="ancient">古琴</option>
-          <option value="digital">电子</option>
-          <option value="mute">静音</option>
-        </select>
-      </label>
-      <label>
-        <span>背景音乐</span>
-        <select id="music" title="第一次点击页面后开始播放；切换立即生效">
-          <option value="off">关闭</option>
-          <option value="qingyin" selected>国风 · 清音</option>
-          <option value="yuexia">国风 · 月下</option>
+          <option value="jade">青玉雕刻</option>
         </select>
       </label>
       <p class="rank-hint" id="rankHint"></p>
@@ -78,11 +63,111 @@
 
     <div class="controls">
       <button id="undo" type="button" disabled title="回退上一回合（你与电脑各一步）">悔棋</button>
+      <button id="hint" type="button" title="提示一个推荐走法">提示</button>
+      <button id="swapSide" type="button" title="交换执棋方并重新开局">换边</button>
       <button id="restart" type="button">重新开始</button>
+      <button id="debugToggle" type="button" aria-expanded="false" aria-controls="debugPanel">调试工具 ▾</button>
     </div>
+
+    <section class="debug-panel" id="debugPanel" aria-label="游戏调试工具" hidden>
+      <div class="debug-panel-head">
+      <h2>背景调试</h2>
+        <button id="debugCollapse" type="button" aria-label="收起调试工具">收起</button>
+      </div>
+      <label>
+        <span>页面底色</span>
+        <input id="debugBgColor" type="color" value="#1b0f08">
+      </label>
+      <label>
+        <span>棋盘底色</span>
+        <input id="debugBoardColor" type="color" value="#deb887">
+      </label>
+      <label>
+        <span>背景图片</span>
+        <input id="debugBgImage" type="file" accept="image/*">
+      </label>
+      <label>
+        <span>图片透明度 <output id="debugBgOpacityValue">35%</output></span>
+        <input id="debugBgOpacity" type="range" min="0" max="100" value="35">
+      </label>
+      <label>
+        <span>背景音乐</span>
+        <select id="debugMusic">
+          <option value="off" selected>关闭</option>
+          <option value="piano-bittersweet">Kevin MacLeod · Bittersweet</option>
+          <option value="piano-sincerely">Kevin MacLeod · Sincerely</option>
+          <option value="piano-snow-queen">Kevin MacLeod · The Snow Queen</option>
+          <option value="piano-gymnopedie">Erik Satie · Gymnopédie No.1（Kevin MacLeod 录制）</option>
+          <option value="piano-almost-new">Kevin MacLeod · Almost New</option>
+        </select>
+        <small>曲目来源：incompetech.com；请保留来源与署名说明。</small>
+        <output id="musicStatus">未播放</output>
+        <button id="debugMusicTest" type="button">测试播放</button>
+      </label>
+      <label>
+        <span>音乐音量 <output id="debugMusicVolumeValue">22%</output></span>
+        <input id="debugMusicVolume" type="range" min="0" max="100" value="22">
+      </label>
+      <label>
+        <span>音乐速度 <output id="debugMusicSpeedValue">82%</output></span>
+        <input id="debugMusicSpeed" type="range" min="50" max="100" value="82">
+      </label>
+      <label>
+        <span>音效类型</span>
+        <select id="debugSoundScheme">
+          <option value="wood" selected>木韵</option>
+          <option value="ancient">古琴</option>
+          <option value="mute">静音</option>
+        </select>
+      </label>
+      <label>
+        <span>落子音量 <output id="moveVolumeValue">70%</output></span>
+        <input id="moveVolume" type="range" min="0" max="100" value="70">
+      </label>
+      <label>
+        <span>落子音高 <output id="movePitchValue">100%</output></span>
+        <input id="movePitch" type="range" min="50" max="150" value="100">
+      </label>
+      <label>
+        <span>吃子音量 <output id="captureVolumeValue">75%</output></span>
+        <input id="captureVolume" type="range" min="0" max="100" value="75">
+      </label>
+      <label>
+        <span>吃子音高 <output id="capturePitchValue">100%</output></span>
+        <input id="capturePitch" type="range" min="50" max="150" value="100">
+      </label>
+      <label>
+        <span>选择音量 <output id="selectVolumeValue">60%</output></span>
+        <input id="selectVolume" type="range" min="0" max="100" value="60">
+      </label>
+      <label>
+        <span>选择音高 <output id="selectPitchValue">100%</output></span>
+        <input id="selectPitch" type="range" min="50" max="150" value="100">
+      </label>
+      <label>
+        <span>将军音量 <output id="checkVolumeValue">70%</output></span>
+        <input id="checkVolume" type="range" min="0" max="100" value="70">
+      </label>
+      <label>
+        <span>将军音高 <output id="checkPitchValue">100%</output></span>
+        <input id="checkPitch" type="range" min="50" max="150" value="100">
+      </label>
+      <label>
+        <span>结束音量 <output id="endVolumeValue">70%</output></span>
+        <input id="endVolume" type="range" min="0" max="100" value="70">
+      </label>
+      <label>
+        <span>结束音高 <output id="endPitchValue">100%</output></span>
+        <input id="endPitch" type="range" min="50" max="150" value="100">
+      </label>
+      <button id="debugReset" type="button">恢复默认背景</button>
+    </section>
 
     <div class="game-area">
       <div class="board">
+        <div class="swap-curtain" aria-hidden="true">
+          <div class="swap-curtain-seal">換</div>
+        </div>
         <div class="grid">
           <div class="river">
             <span>楚河</span>

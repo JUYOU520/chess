@@ -5,8 +5,11 @@ let turn = "red";
 let gameOver = false;
 let moveHistory = [];
 let aiThinking = false;
+let capturePaused = false;
 let aiTimer = null;
+let aiRecentPieces = [];
 let gameMode = "ai";
+let humanColor = "red";
 let difficultyKey = "amateur9";
 let timeControlSeconds = 600;
 let redTime = 600;
@@ -18,13 +21,99 @@ let lastTick = 0;
 let soundScheme = "wood";
 let audioContext = null;
 let noiseBuffer = null;
+let activeEffectKind = "move";
+const effectSettings = {
+  move: { volume: 0.7, pitch: 1 },
+  capture: { volume: 0.75, pitch: 1 },
+  select: { volume: 0.6, pitch: 1 },
+  check: { volume: 0.7, pitch: 1 },
+  end: { volume: 0.7, pitch: 1 }
+};
 let speechVoice = null;
 let announcementTimer = null;
-let musicScheme = "qingyin";
-let musicGain = null;
-let musicTimer = null;
-let musicStep = 0;
-let nextMusicTime = 0;
+let musicScheme = "off";
+let musicPlayer = null;
+
+const musicTracks = {
+  "piano-bittersweet": "piano-bittersweet.mp3",
+  "piano-sincerely": "piano-sincerely.mp3",
+  "piano-snow-queen": "piano-snow-queen.mp3",
+  "piano-gymnopedie": "piano-gymnopedie.mp3",
+  "piano-almost-new": "piano-almost-new.mp3"
+};
+
+function ensureMusicPlayer() {
+  if (!musicPlayer) {
+    musicPlayer = new Audio();
+    musicPlayer.loop = true;
+    musicPlayer.volume = 0.22;
+    musicPlayer.preservesPitch = true;
+    if ("webkitPreservesPitch" in musicPlayer) {
+      musicPlayer.webkitPreservesPitch = true;
+    }
+    musicPlayer.addEventListener("canplay", function () {
+      const status = document.getElementById("musicStatus");
+      if (status && !musicPlayer.paused) status.textContent = "播放中";
+    });
+    musicPlayer.addEventListener("error", function () {
+      const status = document.getElementById("musicStatus");
+      if (status) status.textContent = "曲目加载失败：" + (musicPlayer.error ? musicPlayer.error.code : "");
+    });
+  }
+  return musicPlayer;
+}
+
+const learnedBookKey = "chessLearnedBook";
+
+function loadLearnedBook() {
+  try {
+    const value = JSON.parse(localStorage.getItem(learnedBookKey) || "{}");
+    return value && typeof value === "object" ? value : {};
+  } catch (error) {
+    return {};
+  }
+}
+
+let learnedBook = loadLearnedBook();
+
+function learnCurrentGame(result) {
+  if (gameMode !== "ai" || moveHistory.length < 2) return;
+
+  const aiWinner = result && result.indexOf((humanColor === "red" ? "黑方" : "红方")) === 0;
+  const notes = moveHistory.map(function (record) {
+    return record.notation || "";
+  });
+
+  for (let i = 0; i < notes.length - 1; i++) {
+    if (moveHistory[i].mover !== (humanColor === "red" ? "black" : "red")) continue;
+    const prefix = notes.slice(0, i).join("|");
+    const move = notes[i];
+    if (!move) continue;
+    if (!learnedBook[prefix]) learnedBook[prefix] = {};
+    learnedBook[prefix][move] = (learnedBook[prefix][move] || 0) + (aiWinner ? 2 : -1);
+  }
+
+  try {
+    localStorage.setItem(learnedBookKey, JSON.stringify(learnedBook));
+  } catch (error) {
+  }
+}
+
+function getLearnedMove(prefix, moves) {
+  const options = learnedBook[prefix];
+  if (!options) return null;
+  let best = null;
+  let bestScore = -Infinity;
+  for (let i = 0; i < moves.length; i++) {
+    const notation = getMoveNotation(moves[i].piece, moves[i].toX, moves[i].toY);
+    const score = options[notation];
+    if (typeof score === "number" && score > bestScore) {
+      bestScore = score;
+      best = moves[i];
+    }
+  }
+  return best;
+}
 
 function colorOf(piece) {
   return piece.classList.contains("black") ? "black" : "red";
@@ -69,7 +158,11 @@ function isInCheck(color) {
 function updateTurnText() {
   let side;
   if (gameMode === "ai") {
-    side = turn === "red" ? "红方（你）" : "黑方（电脑）";
+    if (turn === humanColor) {
+      side = (turn === "red" ? "红方" : "黑方") + "（你）";
+    } else {
+      side = (turn === "red" ? "红方" : "黑方") + "（电脑）";
+    }
   } else {
     side = turn === "red" ? "红方" : "黑方";
   }
@@ -80,7 +173,7 @@ function updateTurnText() {
 
 function clearSelection() {
   if (selected) {
-    selected.classList.remove("selected");
+    selected.classList.remove("selected", "ai-selected");
     selected = null;
   }
   clearMoveDots();
@@ -93,7 +186,7 @@ function clearMoveDots() {
   }
 }
 
-function showMoveDots(piece) {
+function showMoveDots(piece, routeType) {
   clearMoveDots();
   for (let x = 0; x < 9; x++) {
     for (let y = 0; y < 10; y++) {
@@ -101,6 +194,9 @@ function showMoveDots(piece) {
 
       const dot = document.createElement("div");
       dot.className = "move-dot";
+      if (routeType === "ai") {
+        dot.classList.add("ai-route");
+      }
       if (findPieceAt(x, y)) {
         dot.classList.add("capture");
       }
@@ -112,7 +208,7 @@ function showMoveDots(piece) {
 }
 
 function handlePieceClick(piece) {
-  if (gameOver || aiThinking) return;
+  if (gameOver || aiThinking || capturePaused) return;
 
   if (selected === piece) {
     clearSelection();
@@ -128,12 +224,19 @@ function handlePieceClick(piece) {
       playSound("select");
       return;
     }
+    if (
+      gameMode === "ai" &&
+      turn === humanColor &&
+      humanMoveAllowsImmediateCheckmate(selected, Number(piece.dataset.x), Number(piece.dataset.y))
+    ) {
+      if (!window.confirm("走这一步会被将死，确定吗？")) return;
+    }
     tryMove(selected, Number(piece.dataset.x), Number(piece.dataset.y));
     return;
   }
 
   if (colorOf(piece) !== turn) return;
-  if (gameMode === "ai" && turn !== "red") return;
+  if (gameMode === "ai" && turn !== humanColor) return;
 
   selected = piece;
   piece.classList.add("selected");
@@ -432,7 +535,7 @@ function hasAnyLegalMove(color) {
   return false;
 }
 
-function tryMove(piece, toX, toY, byAI) {
+function tryMove(piece, toX, toY, byAI, capturePrepared) {
   if (!isMoveLegal(piece, toX, toY)) return;
 
   if (clockRunning && !gameOver) {
@@ -445,6 +548,19 @@ function tryMove(piece, toX, toY, byAI) {
   const fromY = Number(piece.dataset.y);
   const target = findPieceAt(toX, toY);
   const mover = colorOf(piece);
+
+  if (target && !capturePrepared) {
+    capturePaused = true;
+    piece.classList.add("capture-mover");
+    target.classList.add("capture-target");
+    setTimeout(function () {
+      piece.classList.remove("capture-mover");
+      target.classList.remove("capture-target");
+      capturePaused = false;
+      tryMove(piece, toX, toY, byAI, true);
+    }, 260);
+    return;
+  }
 
   if (target) target.remove();
 
@@ -462,6 +578,10 @@ function tryMove(piece, toX, toY, byAI) {
     notation: notation,
     byAI: Boolean(byAI)
   });
+  if (byAI) {
+    aiRecentPieces.push(piece);
+    if (aiRecentPieces.length > 6) aiRecentPieces.shift();
+  }
   renderMoveList();
   setUndoDisabled(false);
 
@@ -493,7 +613,7 @@ function tryMove(piece, toX, toY, byAI) {
     showCheckAnnouncement();
   }
 
-  if (gameMode === "ai" && turn === "black") {
+  if (gameMode === "ai" && turn !== humanColor) {
     scheduleAIMove();
   }
 }
@@ -517,9 +637,6 @@ const difficultyLevels = {
     name: "业余1段",
     description: "只保证走法合法，大部分时候随机走棋。",
     randomChance: 0.85,
-    checkBonus: 0,
-    mateScan: false,
-    safety: "none",
     depth: 1,
     useBook: false
   },
@@ -527,9 +644,6 @@ const difficultyLevels = {
     name: "业余3段",
     description: "会优先吃价值高的子，但还不会保护自己。",
     randomChance: 0.3,
-    checkBonus: 2,
-    mateScan: false,
-    safety: "none",
     depth: 1,
     useBook: false
   },
@@ -537,9 +651,6 @@ const difficultyLevels = {
     name: "业余5段",
     description: "会避免刚走出的棋子被立刻吃掉，寻找将军和将死，并按开局棋谱出子。",
     randomChance: 0.08,
-    checkBonus: 5,
-    mateScan: true,
-    safety: "mover",
     depth: 1,
     useBook: true
   },
@@ -547,9 +658,6 @@ const difficultyLevels = {
     name: "业余7段",
     description: "会计算对手下一步最强的吃子，尽量不送子，并按开局棋谱出子。",
     randomChance: 0,
-    checkBonus: 8,
-    mateScan: true,
-    safety: "deep",
     depth: 1,
     useBook: true
   },
@@ -557,23 +665,21 @@ const difficultyLevels = {
     name: "业余9段",
     description: "会预判对手最佳回应，使用开局棋谱，并主动寻找将军机会。",
     randomChance: 0,
-    checkBonus: 12,
-    mateScan: true,
-    safety: "mover",
     depth: 2,
-    topMoves: 8,
     useBook: true
   },
   master: {
     name: "特级大师",
-    description: "会做两步搜索、检查回吃、使用开局棋谱，并更积极地将军进攻。",
+    description: "深度搜索、局面评估与回吃检查，难度接近中高段位。",
     randomChance: 0,
-    checkBonus: 15,
-    mateScan: true,
-    safety: "mover",
-    depth: 2,
-    topMoves: 12,
-    recapture: true,
+    depth: 4,
+    useBook: true
+  },
+  grandmaster: {
+    name: "超级大师",
+    description: "更深的局面搜索与战术取舍，适合棋力较强的玩家。",
+    randomChance: 0,
+    depth: 5,
     useBook: true
   }
 };
@@ -663,124 +769,26 @@ function undoSearchMove(move) {
   }
 }
 
-function canBeCaptured(piece) {
-  const x = Number(piece.dataset.x);
-  const y = Number(piece.dataset.y);
-  const enemyColor = colorOf(piece) === "red" ? "black" : "red";
-  const pieces = document.querySelectorAll(".piece");
-  for (let i = 0; i < pieces.length; i++) {
-    if (colorOf(pieces[i]) !== enemyColor) continue;
-    if (isMoveLegal(pieces[i], x, y)) return true;
-  }
-  return false;
-}
+function humanMoveAllowsImmediateCheckmate(piece, toX, toY) {
+  if (!isMoveLegal(piece, toX, toY)) return false;
 
-function bestCaptureValue(color) {
-  let best = 0;
-  const pieces = document.querySelectorAll(".piece");
-  for (let i = 0; i < pieces.length; i++) {
-    const piece = pieces[i];
-    if (colorOf(piece) !== color) continue;
-    for (let j = 0; j < pieces.length; j++) {
-      const target = pieces[j];
-      if (colorOf(target) === color) continue;
-      const tx = Number(target.dataset.x);
-      const ty = Number(target.dataset.y);
-      if (isMoveLegal(piece, tx, ty)) {
-        const value = pieceValue(target);
-        if (value > best) best = value;
-      }
+  const undoneMove = applySearchMove(piece, toX, toY);
+  const aiColor = humanColor === "red" ? "black" : "red";
+  const aiMoves = getAllLegalMoves(aiColor);
+  let checkmate = false;
+
+  for (let i = 0; i < aiMoves.length; i++) {
+    const aiMove = aiMoves[i];
+    const undoneAiMove = applySearchMove(aiMove.piece, aiMove.toX, aiMove.toY);
+    if (isInCheck(humanColor) && !hasAnyLegalMove(humanColor)) {
+      checkmate = true;
     }
-  }
-  return best;
-}
-
-function evaluateMaterial(color) {
-  let score = 0;
-  const pieces = document.querySelectorAll(".piece");
-  for (let i = 0; i < pieces.length; i++) {
-    const value = pieceValue(pieces[i]);
-    if (colorOf(pieces[i]) === color) score += value;
-    else score -= value;
-  }
-  return score;
-}
-
-function scoreMove(move, enemyColor, config) {
-  const target = findPieceAt(move.toX, move.toY);
-  let score = target ? pieceValue(target) : 0;
-  let mate = false;
-  let attack = 0;
-
-  const undone = applySearchMove(move.piece, move.toX, move.toY);
-
-  if (config.checkBonus > 0 || config.mateScan) {
-    if (isInCheck(enemyColor)) {
-      score += config.checkBonus;
-      attack = config.checkBonus;
-      if (config.mateScan && !hasAnyLegalMove(enemyColor)) {
-        score += 100000;
-        mate = true;
-      }
-    }
+    undoSearchMove(undoneAiMove);
+    if (checkmate) break;
   }
 
-  if (config.safety === "mover") {
-    if (canBeCaptured(move.piece)) score -= pieceValue(move.piece);
-  } else if (config.safety === "deep") {
-    score -= bestCaptureValue(enemyColor);
-  }
-
-  undoSearchMove(undone);
-  return { score: score, mate: mate, attack: attack };
-}
-
-function scoreTwoPly(move, color, enemyColor, config) {
-  const undone = applySearchMove(move.piece, move.toX, move.toY);
-
-  if (!findGeneral(enemyColor)) {
-    undoSearchMove(undone);
-    return 1000000;
-  }
-
-  const replies = getAllLegalMoves(enemyColor);
-  if (replies.length === 0) {
-    undoSearchMove(undone);
-    return 1000000;
-  }
-
-  let worst = Infinity;
-
-  for (let i = 0; i < replies.length; i++) {
-    const reply = replies[i];
-    const replyUndone = applySearchMove(reply.piece, reply.toX, reply.toY);
-    let value;
-
-    if (!findGeneral(color)) {
-      value = -1000000;
-    } else {
-      value = evaluateMaterial(color);
-      if (isInCheck(color)) {
-        value -= 20;
-        if (!hasAnyLegalMove(color)) {
-          value = -1000000;
-        }
-      }
-    }
-
-    if (value > -500000 && config.recapture && canBeCaptured(reply.piece)) {
-      value += pieceValue(reply.piece);
-    }
-
-    undoSearchMove(replyUndone);
-
-    if (value < worst) {
-      worst = value;
-    }
-  }
-
-  undoSearchMove(undone);
-  return worst;
+  undoSearchMove(undoneMove);
+  return checkmate;
 }
 
 /* ============================================================
@@ -789,14 +797,23 @@ function scoreTwoPly(move, color, enemyColor, config) {
 
 const AI_SEARCH_DEPTH = {
   amateur1: 1,
-  amateur3: 1,
+  amateur3: 2,
   amateur5: 2,
-  amateur7: 2,
-  amateur9: 3,
-  master: 4
+  amateur7: 3,
+  amateur9: 4,
+  master: 5,
+  grandmaster: 6
 };
 
-const AI_TIME_LIMIT_MS = 1500;
+const AI_TIME_LIMIT_MS = {
+  amateur1: 700,
+  amateur3: 900,
+  amateur5: 1200,
+  amateur7: 1800,
+  amateur9: 2600,
+  master: 3800,
+  grandmaster: 5200
+};
 const AI_MATE_SCORE = 1000000;
 
 let aiDeadline = 0;
@@ -1264,7 +1281,7 @@ function aiSearchRoot(board, color, depth) {
 }
 
 function aiSearchBestMove(board, color, maxDepth) {
-  aiDeadline = Date.now() + AI_TIME_LIMIT_MS;
+  aiDeadline = Date.now() + (AI_TIME_LIMIT_MS[difficultyKey] || 1500);
 
   let bestMove = null;
 
@@ -1291,13 +1308,37 @@ function chooseAIMove(color) {
 
   if (domMoves.length === 0) return null;
 
+  const learnedPrefix = moveHistory.map(function (record) {
+    return record.notation || "";
+  }).join("|");
+  const learnedMove = getLearnedMove(learnedPrefix, domMoves);
+  if (learnedMove) return learnedMove;
+
+  const nonRepeatingMoves = domMoves.filter(function (move) {
+    return aiRecentPieces.slice(-3).indexOf(move.piece) === -1;
+  });
+  const candidateMoves = nonRepeatingMoves.length > 0 ? nonRepeatingMoves : domMoves;
+
   if (config.useBook) {
     const bookMove = getBookMove(color, domMoves);
-    if (bookMove) return bookMove;
+    if (bookMove && aiRecentPieces.slice(-3).indexOf(bookMove.piece) === -1) return bookMove;
   }
 
   if (Math.random() < config.randomChance) {
-    return domMoves[Math.floor(Math.random() * domMoves.length)];
+    return candidateMoves[Math.floor(Math.random() * candidateMoves.length)];
+  }
+
+  const captures = candidateMoves.filter(function (move) {
+    return Boolean(findPieceAt(move.toX, move.toY));
+  }).sort(function (a, b) {
+    const aGain = pieceValue(findPieceAt(a.toX, a.toY)) - pieceValue(a.piece);
+    const bGain = pieceValue(findPieceAt(b.toX, b.toY)) - pieceValue(b.piece);
+    return bGain - aGain;
+  });
+  if (captures.length > 0) {
+    const bestCapture = captures[0];
+    const gain = pieceValue(findPieceAt(bestCapture.toX, bestCapture.toY)) - pieceValue(bestCapture.piece);
+    if (gain >= -200) return bestCapture;
   }
 
   try {
@@ -1313,18 +1354,19 @@ function chooseAIMove(color) {
         colorOf(piece) === color &&
         isMoveLegal(piece, best.toX, best.toY)
       ) {
-        return {
+        const selected = {
           piece: piece,
           toX: best.toX,
           toY: best.toY
         };
+        if (aiRecentPieces.slice(-3).indexOf(piece) === -1) return selected;
       }
     }
   } catch (error) {
     console.error("AI search failed:", error);
   }
 
-  return domMoves[0];
+  return candidateMoves[0];
 }
 
 function cancelAIMove() {
@@ -1333,31 +1375,56 @@ function cancelAIMove() {
     aiTimer = null;
   }
   aiThinking = false;
+  clearSelection();
 }
 
 function scheduleAIMove() {
-  if (gameMode !== "ai" || gameOver || turn !== "black") return;
+  if (gameMode !== "ai" || gameOver || turn === humanColor) return;
+  const aiColor = turn;
+  const aiSideName = aiColor === "red" ? "红方" : "黑方";
 
   cancelAIMove();
   aiThinking = true;
+  document.getElementById("turn").textContent = aiSideName + "（电脑）思考中...";
+  const difficultyDelay = {
+    amateur1: 1200,
+    amateur3: 1400,
+    amateur5: 1600,
+    amateur7: 1900,
+    amateur9: 2200,
+    master: 2600,
+    grandmaster: 3000
+  };
+  const delay = difficultyDelay[difficultyKey] || 1200;
   aiTimer = setTimeout(function () {
     aiTimer = null;
-    aiThinking = false;
 
-    if (gameOver || gameMode !== "ai" || turn !== "black") return;
+    if (gameOver || gameMode !== "ai" || turn !== aiColor) return;
 
-    const move = chooseAIMove("black");
+    const move = chooseAIMove(aiColor);
     if (!move) {
-      finishGame("红方胜（困毙）");
+      finishGame((humanColor === "red" ? "红方胜（困毙）" : "黑方胜（困毙）"));
       return;
     }
 
-    tryMove(move.piece, move.toX, move.toY, true);
-  }, 500);
+    clearSelection();
+    selected = move.piece;
+    move.piece.classList.add("selected", "ai-selected");
+    showMoveDots(move.piece, "ai");
+    document.getElementById("turn").textContent = aiSideName + "（电脑）准备落子...";
+
+    aiTimer = setTimeout(function () {
+      aiTimer = null;
+      aiThinking = false;
+      if (gameOver || gameMode !== "ai" || turn !== aiColor) return;
+      tryMove(move.piece, move.toX, move.toY, true);
+    }, 850);
+  }, delay);
 }
 
 function finishGame(message) {
   gameOver = true;
+  learnCurrentGame(message);
   document.getElementById("turn").textContent = message;
   pauseClock();
   cancelAIMove();
@@ -1480,6 +1547,10 @@ function getAudioContext() {
 }
 
 function playTone(ctx, frequency, duration, wave, volume, delay, slideTo, destination) {
+  const settings = effectSettings[activeEffectKind] || effectSettings.move;
+  frequency *= settings.pitch;
+  if (slideTo) slideTo *= settings.pitch;
+  volume *= settings.volume;
   const start = ctx.currentTime + (delay || 0);
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -1501,6 +1572,9 @@ function playTone(ctx, frequency, duration, wave, volume, delay, slideTo, destin
 }
 
 function playNoise(ctx, frequency, duration, volume, delay, q) {
+  const settings = effectSettings[activeEffectKind] || effectSettings.move;
+  frequency *= settings.pitch;
+  volume *= settings.volume;
   const start = ctx.currentTime + (delay || 0);
   const source = ctx.createBufferSource();
   source.buffer = noiseBuffer;
@@ -1522,6 +1596,7 @@ function playNoise(ctx, frequency, duration, volume, delay, q) {
 }
 
 function playSoundForScheme(ctx, kind) {
+  activeEffectKind = kind;
   if (soundScheme === "wood") {
     if (kind === "select") {
       playNoise(ctx, 1300, 0.04, 0.08, 0, 1.5);
@@ -1544,41 +1619,22 @@ function playSoundForScheme(ctx, kind) {
 
   if (soundScheme === "ancient") {
     if (kind === "select") {
-      playTone(ctx, 660, 0.18, "triangle", 0.1, 0);
+      playTone(ctx, 523.25, 0.18, "sine", 0.07, 0);
     } else if (kind === "move") {
-      playTone(ctx, 392, 0.45, "triangle", 0.12, 0);
+      playTone(ctx, 392, 0.45, "sine", 0.09, 0);
       playTone(ctx, 523.25, 0.35, "sine", 0.08, 0.02);
     } else if (kind === "capture") {
-      playTone(ctx, 196, 0.6, "triangle", 0.15, 0);
+      playTone(ctx, 196, 0.6, "sine", 0.1, 0);
       playTone(ctx, 293.66, 0.45, "sine", 0.1, 0.02);
     } else if (kind === "check") {
-      playTone(ctx, 523.25, 0.35, "triangle", 0.12, 0);
-      playTone(ctx, 659.25, 0.4, "triangle", 0.1, 0.12);
+      playTone(ctx, 523.25, 0.35, "sine", 0.09, 0);
+      playTone(ctx, 659.25, 0.4, "sine", 0.07, 0.12);
     } else if (kind === "end") {
-      playTone(ctx, 392, 0.6, "triangle", 0.12, 0);
-      playTone(ctx, 523.25, 0.6, "triangle", 0.1, 0.14);
-      playTone(ctx, 659.25, 0.8, "triangle", 0.1, 0.28);
+      playTone(ctx, 392, 0.6, "sine", 0.09, 0);
+      playTone(ctx, 523.25, 0.6, "sine", 0.08, 0.14);
+      playTone(ctx, 659.25, 0.8, "sine", 0.07, 0.28);
     }
     return;
-  }
-
-  if (soundScheme === "digital") {
-    if (kind === "select") {
-      playTone(ctx, 1100, 0.04, "square", 0.05, 0);
-    } else if (kind === "move") {
-      playTone(ctx, 660, 0.06, "square", 0.06, 0);
-      playTone(ctx, 880, 0.06, "square", 0.05, 0.07);
-    } else if (kind === "capture") {
-      playTone(ctx, 330, 0.09, "square", 0.07, 0);
-      playTone(ctx, 220, 0.12, "square", 0.06, 0.07);
-    } else if (kind === "check") {
-      playTone(ctx, 1320, 0.06, "square", 0.06, 0);
-      playTone(ctx, 1320, 0.06, "square", 0.05, 0.12);
-    } else if (kind === "end") {
-      playTone(ctx, 523, 0.08, "square", 0.06, 0);
-      playTone(ctx, 659, 0.08, "square", 0.05, 0.1);
-      playTone(ctx, 784, 0.12, "square", 0.05, 0.2);
-    }
   }
 }
 
@@ -1601,23 +1657,6 @@ function playSound(kind) {
 
   playSoundForScheme(ctx, kind);
 }
-
-const musicTracks = {
-  qingyin: {
-    stepTime: 0.6,
-    noteLength: 0.7,
-    lead: [523.25, 659.25, 587.33, 523.25, 0, 440, 392, 440, 523.25, 587.33, 659.25, 783.99, 659.25, 587.33, 523.25, 0],
-    bass: [130.81, 110, 98, 130.81],
-    bassEvery: 4
-  },
-  yuexia: {
-    stepTime: 0.8,
-    noteLength: 0.9,
-    lead: [0, 392, 440, 523.25, 440, 392, 329.63, 293.66, 329.63, 392, 440, 392, 0, 329.63, 293.66, 0],
-    bass: [98, 130.81, 110, 98],
-    bassEvery: 4
-  }
-};
 
 function hideAnnouncement() {
   if (announcementTimer !== null) {
@@ -1726,79 +1765,39 @@ function stopSpeech() {
 
 function startMusic() {
   if (musicScheme === "off") return;
-
-  const ctx = getAudioContext();
-  if (!ctx) return;
-  if (ctx.state === "suspended") {
-    ctx.resume();
+  const source = musicTracks[musicScheme];
+  if (!source) return;
+  const player = ensureMusicPlayer();
+  const resolvedSource = new URL(source, document.baseURI).href;
+  if (player.src !== resolvedSource) {
+    player.src = resolvedSource;
+    player.load();
   }
-  if (musicTimer !== null) return;
-
-  if (!musicGain) {
-    musicGain = ctx.createGain();
-    musicGain.gain.value = 0.55;
-    musicGain.connect(ctx.destination);
-  }
-
-  musicStep = 0;
-  nextMusicTime = ctx.currentTime + 0.15;
-  scheduleMusic();
-  musicTimer = setInterval(scheduleMusic, 200);
+  const speed = document.getElementById("debugMusicSpeed");
+  const playbackRate = speed ? Number(speed.value) / 100 : 1;
+  player.playbackRate = playbackRate;
+  player.defaultPlaybackRate = playbackRate;
+  player.preservesPitch = true;
+  player.play().then(function () {
+    const status = document.getElementById("musicStatus");
+    if (status) status.textContent = "播放中";
+  }).catch(function () {
+    const status = document.getElementById("musicStatus");
+    if (status) status.textContent = "浏览器阻止播放，请再次点击页面";
+  });
 }
 
 function stopMusic() {
-  if (musicTimer !== null) {
-    clearInterval(musicTimer);
-    musicTimer = null;
+  if (musicPlayer) {
+    musicPlayer.pause();
   }
-
-  if (musicGain && audioContext) {
-    const oldGain = musicGain;
-    musicGain = null;
-    oldGain.gain.setTargetAtTime(0, audioContext.currentTime, 0.1);
-    setTimeout(function () {
-      oldGain.disconnect();
-    }, 700);
-  } else {
-    musicGain = null;
-  }
+  const status = document.getElementById("musicStatus");
+  if (status) status.textContent = "已停止";
 }
 
 function ensureMusicStarted() {
   if (musicScheme === "off") return;
   startMusic();
-}
-
-function scheduleMusic() {
-  if (!audioContext || !musicGain || musicScheme === "off") return;
-
-  const track = musicTracks[musicScheme];
-  if (!track) return;
-
-  if (nextMusicTime < audioContext.currentTime - 0.5) {
-    nextMusicTime = audioContext.currentTime + 0.15;
-  }
-
-  while (nextMusicTime < audioContext.currentTime + 0.7) {
-    const step = musicStep % track.lead.length;
-    const leadFrequency = track.lead[step];
-    const delay = Math.max(0, nextMusicTime - audioContext.currentTime);
-
-    if (leadFrequency) {
-      playTone(audioContext, leadFrequency, track.noteLength, "triangle", 0.1, delay, 0, musicGain);
-    }
-
-    if (track.bass && track.bassEvery && step % track.bassEvery === 0) {
-      const bassIndex = Math.floor(step / track.bassEvery) % track.bass.length;
-      const bassFrequency = track.bass[bassIndex];
-      if (bassFrequency) {
-        playTone(audioContext, bassFrequency, track.noteLength * 2.2, "sine", 0.07, delay, 0, musicGain);
-      }
-    }
-
-    nextMusicTime += track.stepTime;
-    musicStep++;
-  }
 }
 
 function setUndoDisabled(disabled) {
@@ -1809,6 +1808,14 @@ function updateSettingsAvailability() {
   const difficultySelect = document.getElementById("difficulty");
   if (difficultySelect) {
     difficultySelect.disabled = gameMode === "two";
+  }
+  const hintButton = document.getElementById("hint");
+  if (hintButton) {
+    hintButton.disabled = gameMode === "two";
+  }
+  const swapSideButton = document.getElementById("swapSide");
+  if (swapSideButton) {
+    swapSideButton.disabled = gameMode === "two";
   }
 
   const undoButton = document.getElementById("undo");
@@ -1836,13 +1843,20 @@ function updateDifficultyHint() {
 
 function applySkin(value) {
   document.body.classList.toggle("skin-paper", value === "paper");
+  document.body.classList.toggle("skin-jade", value === "jade");
+}
+
+function updateBoardOrientation() {
+  grid.classList.toggle("flipped", gameMode === "ai" && humanColor === "black");
 }
 
 function resetGame() {
   cancelAIMove();
+  capturePaused = false;
   hideAnnouncement();
   stopSpeech();
   clearSelection();
+  updateBoardOrientation();
 
   const pieces = grid.querySelectorAll(".piece");
   for (let i = 0; i < pieces.length; i++) {
@@ -1850,6 +1864,7 @@ function resetGame() {
   }
 
   moveHistory = [];
+  aiRecentPieces = [];
   turn = "red";
   gameOver = false;
 
@@ -1859,6 +1874,45 @@ function resetGame() {
   resetClocks();
   updateSettingsAvailability();
   updateTurnText();
+
+  if (gameMode === "ai" && turn !== humanColor) {
+    scheduleAIMove();
+  }
+}
+
+let hintTimer = null;
+
+function showHint() {
+  if (gameOver || aiThinking || gameMode !== "ai" || turn !== humanColor) return;
+
+  if (hintTimer !== null) {
+    clearTimeout(hintTimer);
+    hintTimer = null;
+  }
+
+  clearSelection();
+  const move = chooseAIMove(humanColor);
+  if (!move) return;
+
+  selected = move.piece;
+  move.piece.classList.add("selected");
+  showMoveDots(move.piece);
+
+  const target = document.createElement("div");
+  target.className = "hint-target";
+  target.style.left = (move.toX * 60) + "px";
+  target.style.top = (move.toY * 60) + "px";
+  grid.appendChild(target);
+
+  document.getElementById("turn").textContent = "提示：已标出推荐棋子和落点";
+  hintTimer = setTimeout(function () {
+    hintTimer = null;
+    grid.querySelectorAll(".hint-target").forEach(function (element) {
+      element.remove();
+    });
+    clearSelection();
+    updateTurnText();
+  }, 2200);
 }
 
 function undoOneMove() {
@@ -1885,6 +1939,7 @@ function undoMove() {
   cancelAIMove();
   hideAnnouncement();
   stopSpeech();
+  aiRecentPieces = [];
 
   const lastMove = moveHistory[moveHistory.length - 1];
   const undoPair = lastMove.byAI === true;
@@ -1907,35 +1962,133 @@ function undoMove() {
 }
 
 grid.addEventListener("click", function (event) {
-  if (gameOver) return;
+  if (gameOver || capturePaused) return;
   if (event.target.closest(".piece")) return;
   if (event.target.closest(".river")) return;
   if (!selected) return;
 
-  const x = Math.round(event.offsetX / 60);
-  const y = Math.round(event.offsetY / 60);
+  const rect = grid.getBoundingClientRect();
+  let localX = event.clientX - rect.left;
+  let localY = event.clientY - rect.top;
+  if (grid.classList.contains("flipped")) {
+    localX = rect.width - localX;
+    localY = rect.height - localY;
+  }
+  const x = Math.round(localX / 60);
+  const y = Math.round(localY / 60);
+
+  if (
+    gameMode === "ai" &&
+    turn === humanColor &&
+    humanMoveAllowsImmediateCheckmate(selected, x, y)
+  ) {
+    if (!window.confirm("走这一步会被将死，确定吗？")) return;
+  }
 
   tryMove(selected, x, y);
 });
 
 document.getElementById("restart").addEventListener("click", resetGame);
 document.getElementById("undo").addEventListener("click", undoMove);
+document.getElementById("hint").addEventListener("click", showHint);
+document.getElementById("debugToggle").addEventListener("click", function () {
+  const panel = document.getElementById("debugPanel");
+  panel.hidden = !panel.hidden;
+  const expanded = !panel.hidden;
+  document.getElementById("debugToggle").setAttribute("aria-expanded", String(expanded));
+});
+
+document.getElementById("debugCollapse").addEventListener("click", function () {
+  const panel = document.getElementById("debugPanel");
+  panel.hidden = true;
+  document.getElementById("debugToggle").setAttribute("aria-expanded", "false");
+});
+
+document.getElementById("debugBgColor").addEventListener("input", function (event) {
+  document.body.classList.add("debug-custom-background");
+  document.body.style.setProperty("--debug-bg-color", event.target.value);
+});
+
+document.getElementById("debugBoardColor").addEventListener("input", function (event) {
+  document.querySelector(".board").style.setProperty("--debug-board-color", event.target.value);
+  document.querySelector(".board").style.backgroundColor = event.target.value;
+});
+
+document.getElementById("debugBgImage").addEventListener("change", function (event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function () {
+    document.body.classList.add("debug-custom-background", "debug-bg-image");
+    document.body.style.setProperty("--debug-bg-image", "url('" + reader.result + "')");
+  };
+  reader.readAsDataURL(file);
+});
+
+document.getElementById("debugBgOpacity").addEventListener("input", function (event) {
+  const value = Number(event.target.value);
+  document.body.style.setProperty("--debug-bg-opacity", String(value / 100));
+  document.getElementById("debugBgOpacityValue").textContent = value + "%";
+});
+
+document.getElementById("debugReset").addEventListener("click", function () {
+  document.body.classList.remove("debug-custom-background", "debug-bg-image");
+  document.body.style.removeProperty("--debug-bg-color");
+  document.body.style.removeProperty("--debug-bg-image");
+  document.body.style.removeProperty("--debug-bg-opacity");
+  document.querySelector(".board").style.removeProperty("background-color");
+  document.querySelector(".board").style.removeProperty("--debug-board-color");
+  document.getElementById("debugBgColor").value = "#1b0f08";
+  document.getElementById("debugBoardColor").value = "#deb887";
+  document.getElementById("debugBgImage").value = "";
+  document.getElementById("debugBgOpacity").value = "35";
+  document.getElementById("debugBgOpacityValue").textContent = "35%";
+  const debugMusic = document.getElementById("debugMusic");
+  if (debugMusic) debugMusic.value = "off";
+  musicScheme = "off";
+  stopMusic();
+  if (debugMusicVolume) debugMusicVolume.value = "22";
+  document.getElementById("debugMusicVolumeValue").textContent = "22%";
+});
+
+document.getElementById("swapSide").addEventListener("click", function () {
+  if (gameMode !== "ai") return;
+  if (grid.classList.contains("board-swapping")) return;
+
+  grid.classList.add("board-swapping");
+  const board = grid.closest(".board");
+  board.classList.add("curtain-down");
+
+  setTimeout(function () {
+    humanColor = humanColor === "red" ? "black" : "red";
+    grid.classList.add("orientation-changing");
+    updateBoardOrientation();
+    resetGame();
+
+    setTimeout(function () {
+      board.classList.remove("curtain-down");
+      grid.classList.remove("board-swapping");
+      grid.classList.remove("orientation-changing");
+    }, 520);
+  }, 620);
+});
 document.getElementById("announcementRestart").addEventListener("click", resetGame);
 
 const modeSelect = document.getElementById("mode");
 const difficultySelect = document.getElementById("difficulty");
 const timeControlSelect = document.getElementById("timeControl");
 const skinSelect = document.getElementById("skin");
-const soundSelect = document.getElementById("sound");
-const musicSelect = document.getElementById("music");
+const debugSoundScheme = document.getElementById("debugSoundScheme");
+const debugMusicSelect = document.getElementById("debugMusic");
 
 gameMode = modeSelect.value;
 difficultyKey = difficultySelect.value;
 timeControlSeconds = Number(timeControlSelect.value);
-soundScheme = soundSelect.value;
-musicScheme = musicSelect.value;
+soundScheme = debugSoundScheme ? debugSoundScheme.value : "wood";
+musicScheme = debugMusicSelect ? debugMusicSelect.value : "off";
 
 applySkin(skinSelect.value);
+updateBoardOrientation();
 
 if ("speechSynthesis" in window) {
   refreshSpeechVoices();
@@ -1965,16 +2118,70 @@ skinSelect.addEventListener("change", function () {
   applySkin(skinSelect.value);
 });
 
-soundSelect.addEventListener("change", function () {
-  soundScheme = soundSelect.value;
+if (debugSoundScheme) debugSoundScheme.addEventListener("change", function () {
+  soundScheme = debugSoundScheme.value;
   playSound("preview");
 });
 
-musicSelect.addEventListener("change", function () {
-  musicScheme = musicSelect.value;
-  stopMusic();
-  if (musicScheme !== "off") {
+if (debugMusicSelect) {
+  debugMusicSelect.addEventListener("change", function () {
+    musicScheme = debugMusicSelect.value;
+    stopMusic();
+    if (musicScheme !== "off") {
+      ensureMusicStarted();
+    }
+  });
+}
+
+const debugMusicTest = document.getElementById("debugMusicTest");
+if (debugMusicTest) {
+  debugMusicTest.addEventListener("click", function () {
+    if (!musicScheme || musicScheme === "off") {
+      const status = document.getElementById("musicStatus");
+      if (status) status.textContent = "请先选择曲目";
+      return;
+    }
     ensureMusicStarted();
+  });
+}
+
+const debugMusicVolume = document.getElementById("debugMusicVolume");
+if (debugMusicVolume) {
+  debugMusicVolume.addEventListener("input", function () {
+    const value = Number(debugMusicVolume.value);
+    if (musicPlayer) musicPlayer.volume = value / 100;
+    document.getElementById("debugMusicVolumeValue").textContent = value + "%";
+  });
+}
+
+const debugMusicSpeed = document.getElementById("debugMusicSpeed");
+if (debugMusicSpeed) {
+  debugMusicSpeed.addEventListener("input", function () {
+    const value = Number(debugMusicSpeed.value);
+    document.getElementById("debugMusicSpeedValue").textContent = value + "%";
+    if (musicPlayer) {
+      musicPlayer.playbackRate = value / 100;
+      musicPlayer.defaultPlaybackRate = value / 100;
+    }
+  });
+}
+
+["move", "capture", "select", "check", "end"].forEach(function (kind) {
+  const volumeInput = document.getElementById(kind + "Volume");
+  const pitchInput = document.getElementById(kind + "Pitch");
+  if (volumeInput) {
+    volumeInput.addEventListener("input", function () {
+      const value = Number(volumeInput.value);
+      effectSettings[kind].volume = value / 100;
+      document.getElementById(kind + "VolumeValue").textContent = value + "%";
+    });
+  }
+  if (pitchInput) {
+    pitchInput.addEventListener("input", function () {
+      const value = Number(pitchInput.value);
+      effectSettings[kind].pitch = value / 100;
+      document.getElementById(kind + "PitchValue").textContent = value + "%";
+    });
   }
 });
 
