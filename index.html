@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <title>中国象棋</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <h1>中国象棋</h1>
+    <p id="turn">红方（你）走棋</p>
+
+    <div class="clocks" title="走第一步后开始计时">
+      <div class="clock" id="redClock">
+        <span class="clock-label">红方</span>
+        <span class="clock-time">10:00</span>
+      </div>
+      <h'ydiv class="clock" id="blackClock">
+        <span class="clock-label">黑方</span>
+        <span class="clock-time">10:00</span>
+      </div>
+    </div>
+
+    <div class="settings">
+      <label>
+        <span>模式</span>
+        <select id="mode" title="切换模式会重新开局">
+          <option value="ai">人机对战</option>
+          <option value="two">双人对战</option>
+        </select>
+      </label>
+      <label>
+        <span>难度</span>
+        <select id="difficulty" title="难度名称按象棋段位模拟，仅供娱乐">
+          <option value="amateur1">业余1段</option>
+          <option value="amateur3">业余3段</option>
+          <option value="amateur5">业余5段</option>
+          <option value="amateur7">业余7段</option>
+          <option value="amateur9" selected>业余9段</option>
+          <option value="master">特级大师</option>
+        </select>
+      </label>
+      <label>
+        <span>每方时间</span>
+        <select id="timeControl" title="切换时间会重新开局">
+          <option value="0">不限时</option>
+          <option value="60">1分钟</option>
+          <option value="300">5分钟</option>
+          <option value="600" selected>10分钟</option>
+          <option value="900">15分钟</option>
+        </select>
+      </label>
+      <label>
+        <span>皮肤</span>
+        <select id="skin">
+          <option value="wood" selected>经典木纹</option>
+          <option value="paper">宣纸水墨</option>
+        </select>
+      </label>
+      <label>
+        <span>音效/语音</span>
+        <select id="sound" title="木韵=棋子敲击；古琴=拨弦余音；电子=短促提示；静音=关闭音效和语音。切换时会试听">
+          <option value="wood" selected>木韵</option>
+          <option value="ancient">古琴</option>
+          <option value="digital">电子</option>
+          <option value="mute">静音</option>
+        </select>
+      </label>
+      <label>
+        <span>背景音乐</span>
+        <select id="music" title="第一次点击页面后开始播放；切换立即生效">
+          <option value="off">关闭</option>
+          <option value="qingyin" selected>国风 · 清音</option>
+          <option value="yuexia">国风 · 月下</option>
+        </select>
+      </label>
+      <p class="rank-hint" id="rankHint"></p>
+    </div>
+
+    <div class="controls">
+      <button id="undo" type="button" disabled title="回退上一回合（你与电脑各一步）">悔棋</button>
+      <button id="restart" type="button">重新开始</button>
+    </div>
+
+    <div class="game-area">
+      <div class="board">
+        <div class="grid">
+          <div class="river">
+            <span>楚河</span>
+            <span>汉界</span>
+          </div>
+        </div>
+      </div>
+
+      <aside class="move-panel" aria-label="棋谱">
+        <div class="move-panel-head">
+          <span class="move-panel-title">棋谱</span>
+          <span class="move-panel-count" id="moveCount">0 步</span>
+        </div>
+        <div class="move-list-head">
+          <span>回合</span>
+          <span>红方</span>
+          <span>黑方</span>
+        </div>
+        <ol class="move-list" id="moveList"></ol>
+      </aside>
+    </div>
+
+    <div class="announcement" id="announcement" aria-live="assertive" aria-atomic="true">
+      <div class="announcement-card">
+        <div class="announcement-title" id="announcementTitle">将军</div>
+        <div class="announcement-detail" id="announcementDetail"></div>
+        <button class="announcement-button" id="announcementRestart" type="button" hidden>再来一局</button>
+      </div>
+    </div>
+
+    <script src="script.js"></script>
+  </body>
+</html>
